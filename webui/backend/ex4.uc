@@ -667,11 +667,32 @@ function m_group_remove(req) {
 }
 
 // ---------------------------------------------------------------- services (only the ids in SERVICES)
+// NFS on the PERSIST image (/usr/sbin/ex4-svc present, Nov 29 2026): ex4-svc starts NFS itself (no rc.d link, no procd
+// instance), so its state is read from what ex4-svc keeps: enabled = the saved switch (ex4svc.main.nfs != '0'),
+// running = the kernel's nfsd threads > 0, rss_kb = rpcbind + rpc.statd + rpc.mountd (one listing of /proc, no deeper).
+const NFS_DAEMONS = [ 'rpcbind', 'rpc.statd', 'rpc.mountd' ];
+function nfs_svc_state() {
+	const o = { id: 'nfs', present: !!(access(P('/etc/init.d/nfsd')) || access(P('/usr/sbin/rpc.nfsd'))), enabled: false, running: null, rss_kb: null };
+	if (!o.present) return o;
+	o.enabled = (uc().get('ex4svc', 'main', 'nfs') ?? '1') != '0';
+	o.running = +(rdt('/proc/fs/nfsd/threads') || '0') > 0;
+	if (o.running) {
+		let rss = 0, found = false;
+		for (let pid in lsdir(P('/proc')) ?? []) {
+			if (!match(pid, /^[0-9]+$/) || !has(NFS_DAEMONS, rdt(`/proc/${pid}/comm`))) continue;
+			const m = match(rd(`/proc/${pid}/status`) ?? '', /VmRSS:[ \t]+([0-9]+)/);
+			if (m) { rss += +m[1]; found = true; }
+		}
+		o.rss_kb = found ? rss : null;
+	}
+	return o;
+}
 function m_services(req) {
 	const out = [], rc = lsdir(P('/etc/rc.d')) ?? [];
 	let procd = null;
 	try { procd = bus_get().call('service', 'list', {}); } catch (e) { procd = null; }
 	for (let id, names in SERVICES) {
+		if (id == 'nfs' && access(P('/usr/sbin/ex4-svc'))) { push(out, nfs_svc_state()); continue; }
 		let name = null;
 		for (let n in names) if (!name && access(P(`/etc/init.d/${n}`))) name = n;
 		const o = { id, present: !!name, enabled: false, running: null, rss_kb: null };
