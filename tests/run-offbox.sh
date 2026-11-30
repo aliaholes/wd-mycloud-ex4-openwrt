@@ -107,6 +107,9 @@ run webui-hash  python3 -I "$HERE/webui/sha256crypt.py"
 if [ $WEBUI = 1 ] && have qemu-arm && have arm-linux-gnueabi-gcc && have curl && [ -x "$R/usr/sbin/px5g" ]; then
 	run webui-api bash "$HERE/webui/emu/emu.sh" "$R" "$L/w-webui" -- python3 -I "$HERE/webui/api_test.py" --emu
 else skip webui-api "needs a bundle with the web interface, qemu-arm, arm-linux-gnueabi-gcc, curl and a rootfs with px5g"; fi
+if [ $WEBUI = 1 ] && have qemu-arm && [ -x "$R/usr/bin/ucode" ]; then      # Nov 29 2026: the NFS switch under the image's ucode
+	run webui-nfs-switch sh "$HERE/webui/nfs-switch-ucode.sh" --work "$L/w-nfsu" --rootfs "$R"
+else skip webui-nfs-switch "needs a bundle with the web interface, qemu-arm and a rootfs with ucode"; fi
 python3 -I - "$B/overlay.cpio" "$L/overlay-key.pub" <<'PY'
 import sys
 d = open(sys.argv[1], 'rb').read(); p = 0
