@@ -13,6 +13,9 @@ built OFF the box from what RUN 20 already booted. NO kernel rebuild, NO image r
                 from THIS tree's webui/backend/ so a persist image carries the page's helper + plugin as the repo has
                 them; each one must sit in the base exactly once, keeps its base mode, and is listed REPLACED (old md5 ->
                 new md5) in OVERLAY-DIFF.txt.
+                files/ is walked WITHOUT backup copies and caches (r5, Nov 29 2026): any file or directory named *.bak-* or
+                __pycache__ is left out of the image, said in build.log and listed SKIPPED in OVERLAY-DIFF.txt (the
+                .bak-* copies stay on disk beside the files they back up; they are never moved or deleted).
 
   python3 -I mkpersist.py build --bundle B --zimage Z --linux L --dts D --ups DIR --out OUT
   python3 -I mkpersist.py list CPIO [NAME]
@@ -64,6 +67,31 @@ REPLACE = [('usr/libexec/ex4/ex4-apply', 'webui/backend/libexec/ex4-apply'),   #
            ('usr/share/rpcd/ucode/ex4.uc', 'webui/backend/ex4.uc')]             # = webui/FILES' destinations for them
 BANNED = [b'ex4-stay', b'rebooting to stock', b'auto-return', b'ex4_rw_wait']   # in any NEW or kept script: refused
 PART_RE = re.compile(r'^\s*partition@([0-9a-f]+) \{')
+
+
+def skip_name(n):
+    """a name in files/ that never goes into the image: a backup copy (*.bak-*) or a python cache (__pycache__)"""
+    return '.bak-' in n or n == '__pycache__'
+
+
+def walk_files(fdir):
+    """files/ in the build's order (sorted(os.walk()), as v1 walked it) minus every file or directory skip_name() refuses
+    (a skipped directory is not descended). -> (walk, skipped): walk = [(dir, subdirs, files)], skipped = sorted relative
+    paths (a directory ends in '/')."""
+    skipped = []
+
+    def gen():
+        for r, ds, fs in os.walk(fdir):
+            rel = os.path.relpath(r, fdir)
+            for d in [d for d in ds if skip_name(d)]:
+                ds.remove(d); skipped.append(os.path.normpath(os.path.join(rel, d)) + '/')
+            keep = []
+            for f in fs:
+                if skip_name(f): skipped.append(os.path.normpath(os.path.join(rel, f)))
+                else: keep.append(f)
+            yield r, ds, keep
+    walk = sorted(gen())
+    return walk, sorted(skipped)
 
 
 def die(m):
@@ -253,7 +281,9 @@ def c_build(a):
     have = {n for n, _, _ in keep}
     add = [('etc/uci-defaults/99-ex4-persist', p99.encode(), 0o100755), ('etc/ex4/overlay-stamp', STAMP, 0o100644)]
     fdir = os.path.join(HERE, 'files')
-    for r, ds, fs in sorted(os.walk(fdir)):
+    walk, skipped = walk_files(fdir)
+    log.write(f"files/: skipped {len(skipped)} backup/cache name(s), never in the image: {' '.join(skipped) or '(none)'}\n")
+    for r, ds, fs in walk:
         ds.sort()
         rel = os.path.relpath(r, fdir)
         if rel != '.':
@@ -300,6 +330,7 @@ def c_build(a):
         for n, o, w in replaced: f.write(f"REPLACED {n}  md5 {o} -> {w}  (this tree's webui/backend)\n")
         for d in DROP: f.write(f"DROPPED  {d}  md5 {md5b(by[d][0])}\n")
         for n, dd, m in add: f.write(f"ADDED    {n}  mode {m:o}  {len(dd)} B  md5 {md5b(dd)}\n")
+        for n in skipped: f.write(f"SKIPPED  files/{n}  (a backup copy or a cache: never in the image)\n")
     log.write(f"overlay.cpio {len(cp)} B md5 {md5b(cp)}: kept {len(keep) - len(replaced)}, replaced {len(replaced)}, dropped {len(DROP)}, added {len(add)}\n")
     log.close()
     with open(os.path.join(out, 'MD5SUMS'), 'x') as f:
