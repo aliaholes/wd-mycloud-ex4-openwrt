@@ -74,9 +74,13 @@ sha256 of the one `<style>` and the one `<script>` into the page's Content-Secur
   from rpcd's own session list, not only the ones this rpcd counted), and a password change ends every session but
   the one that made it.
 - **NFS.** An export that is writable, open to every host (`*`) and does not squash root is refused (v8).
-- **KNOWN ISSUE (Nov 29 2026): the NFS on/off switch** (`service nfs on`) fails on the persist image: it starts the stock
-  `/etc/init.d/nfsd`, and rpc.nfsd failed with errno 111 on our unit. Exports set here are fine; NFS itself must be started by
-  `ex4-svc` (at boot). Details: the top README, "What does not work".
+- **The NFS on/off switch on the persist image: FIXED IN THE TREE Nov 29 2026** (the switch delegates to `ex4-svc nfs on|off`
+  when `/usr/sbin/ex4-svc` is there; persisted `nfs` setting in `/etc/config/ex4svc`; `services` reports that setting and the
+  kernel's nfsd threads; an export change re-exports whenever nfsd runs). **NOT YET in a flashed image:** a persist image built
+  before this date still runs the stock `/etc/init.d/nfsd` (rpc.nfsd errno 111 on our unit); workaround: don't use the
+  switch, reboot. The trial images (no ex4-svc) keep the init-script path unchanged. `persist/mkpersist.py` puts these two
+  backend files into the persist overlay. Run on the real EX4 Nov 29 2026 (RAM hot-copy, real array + client): `tests/webui/nfs-switch-ucode.sh` 14/14 under the box's
+  ucode, the switch on/off, honest status and a live re-export all worked (the top README has the receipts). Details: the top README, "What does not work".
 - **The server** takes 16 requests at once and 32 connections, and drops a client that sends nothing for 15 s (v8;
   OpenWrt's default of 3 requests let three slow clients starve the page).
 - **HTTPS** with a certificate the box makes itself (px5g, EC P-256, 825 days, names `<name>` and `<name>.local`);
