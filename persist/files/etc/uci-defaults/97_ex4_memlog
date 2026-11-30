@@ -1,0 +1,7 @@
+#!/bin/sh
+# 97_ex4_memlog (EX4 persistent system, r5, Nov 29 2026): every boot (the root is RAM, so /etc/crontabs/root is new each
+# boot), after 96_ex4_persist_boot has made the crontab and enabled cron: the memory logger's line, every 10 minutes.
+# Only a crontab line: it never runs the logger here, so it cannot slow or block the boot.
+mkdir -p /etc/crontabs
+grep -q 'ex4-memlog' /etc/crontabs/root 2>/dev/null || echo '*/10 * * * * /usr/sbin/ex4-memlog' >> /etc/crontabs/root
+exit 0
