@@ -34,9 +34,24 @@ Both are first seen at D2.
   `md1` **read-write**, sets the measured knobs, mounts ext4 rw at `/mnt/md1` and serves NFSv3 (exports only from
   `/etc/config/ex4`). SMB stays off. **On first boot your existing WD array is mounted read-write.** If that is not what you
   want, set `enabled '0'` in `files/etc/config/ex4svc` before you build.
-  **KNOWN ISSUE (Nov 29 2026):** start NFS only through ex4-svc (at boot, or its `start_nfs` steps by hand). The web
-  interface's NFS on/off switch runs OpenWrt's stock `/etc/init.d/nfsd`, which failed on our unit (rpc.nfsd errno 111);
-  see the top README, "What does not work".
+  **THE NFS SWITCH, FIXED IN THE TREE Nov 29 2026** (the web switch delegates to ex4-svc; persisted `nfs` setting; honest
+  status). **NOT YET in a flashed image:** a persist image built before this date still has the bug (the switch ran the
+  stock `/etc/init.d/nfsd`, which fails here with rpc.nfsd errno 111; workaround: don't use the switch, reboot). The verbs:
+  - `ex4-svc nfs on`: REFUSED (rc 1) unless service mode is up (md1 ext4 read-write at `/mnt/md1` and `/tmp/ex4-rw-active`).
+    Saves `option nfs '1'`; if the stock `/etc/init.d/nfsd` was left enabled by the old switch, disables it and says so; if NFS
+    is already up, only re-exports; otherwise stops the stock script's half-start and any stray daemon, then runs the same
+    start as at boot. rc 0 only when NFS is really up (nfsd threads > 0 and 2049 listening), or when `/etc/exports` has no
+    line yet (said: NFS then starts at boot, or at the next `nfs on`, once an export is set).
+  - `ex4-svc nfs off`: stops NFS, saves `option nfs '0'` (no NFS at the next boot either); rc 0 when nothing listens on
+    2049, 111 or 32780.
+  - `ex4-svc nfs status` (also in `ex4-svc status`): `nfs: setting on|off, up|down, N threads, N export(s)`.
+  The web interface's `service nfs on|off` runs these on this image (and never the stock init script). **For a build:**
+  `mkpersist.py` REPLACES `usr/libexec/ex4/ex4-apply` and `usr/share/rpcd/ucode/ex4.uc` in the bundle overlay with
+  `../webui/backend/libexec/ex4-apply` and `../webui/backend/ex4.uc` (Nov 29 2026: each must sit in the base once, keeps its
+  mode, is listed `REPLACED old -> new md5` in OVERLAY-DIFF.txt; checked by `tests/mkpersist-replace.py`), so an image built
+  from this tree carries both halves. Run on the real EX4 Nov 29 2026 (RAM hot-copy; receipts in the top README): the verbs, the web
+  switch, honest status and a live re-export all worked; the run found BusyBox `flock` has no `-w`, so ex4-svc takes its lock with
+  `lock_wait` (a `flock -n` retry loop; this also fixes `stop`). Not yet done: a build + flash of an image carrying the fix.
 - The **install DTB** (`install.dtsi`): every flash partition read-only except `image` (mtd3). `mkpersist.py` proves the
   compiled DTB differs from the trial DTB by exactly that one line.
 - The UPS watcher is in the image and off (`files/etc/ups-watch/ups-watch.conf.example`); smartd only logs.
@@ -45,7 +60,7 @@ Both are first seen at D2.
 
 `mkpersist.py` takes a v9 bundle that has already booted on your unit (its kernel and its proven overlay, both pinned by md5)
 and makes `kernel.bin` (that zImage + the install DTB) and `overlay.cpio` (the proven overlay, entry by entry, with the trial's
-self-return taken out and `files/` added). Then `../build/build-mtd3.py build` makes `mtd3.ubi` (UBIFS format 4: a newer format
+self-return taken out, `files/` added, and the web backend's two files taken from `../webui/backend`). Then `../build/build-mtd3.py build` makes `mtd3.ubi` (UBIFS format 4: a newer format
 mounts read-only under WD's 3.2.40; `ex4boot` uncompressed, `ex4data` zlib; ubinize -p 128KiB -m 2048 -s 512 -O 2048) and
 `build-mtd3.py check` re-reads every PEB and rebuilds every file from its nodes. The builders refuse to write outside
 `~/ex4-build/finalize/` (make that folder; it is a self-imposed wall, not a requirement of the tools they call).
@@ -67,6 +82,7 @@ so it waits for a rebuild.
 | File | What |
 |---|---|
 | `tests/sim-persist.sh` | ex4-persist, ex4-markgood, ex4-svc, the timeout shim and the uci-defaults against fake devices (`bash sim-persist.sh files WORK dash`) |
+| `tests/sim-nfs-switch.sh` | `ex4-svc nfs on\|off\|status` and the boot's `nfs` setting against the same kind of fakes (`bash sim-nfs-switch.sh files WORK dash`; its own file because `strict-ubi-forms.sh` pins sim-persist.sh by md5) |
 | `tests/strict-ubi-forms.sh` + `tests/fakes/ubi-strict` | the same with STRICT fakes of mtd-utils' `ubiattach`/`ubidetach` (the real option strings). A fake that accepts any arguments let a real bug through once (see LESSONS) |
 
 Comments in these files cite our internal design notes (FINALIZE-PLAN B2, C4 ...), which are not published.
