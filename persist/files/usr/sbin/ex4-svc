@@ -3,8 +3,17 @@
 #   ex4-svc start                 THE RECOVERY WALL, then md1 read-write, the tuned knobs, ext4 rw at /mnt/md1, NFSv3, smartd
 #   ex4-svc stop [--for-reboot]   NFS down, smartd down, sync, umount, mdadm --stop. rc 0 = SAFE, 3 = look at the array
 #   ex4-svc check                 the wall only (reads; assembles nothing)
-#   ex4-svc status
-# Settings: /etc/config/ex4svc (persisted). enabled=0 = nothing is assembled at boot.
+#   ex4-svc status                (includes the `nfs status` line)
+#   ex4-svc nfs on|off|status     THE NFS SWITCH (Nov 29 2026; the web interface's switch delegates here on this image):
+#                                 on  = REFUSED (rc 1) unless service mode is up (md1 ext4 rw at /mnt/md1 + /tmp/ex4-rw-active);
+#                                       saves nfs '1'; disables a stock /etc/init.d/nfsd left enabled by the old switch (said);
+#                                       NFS already up = re-export only; else the stock script's half-start + strays stopped,
+#                                       then start_nfs below. rc 0 = NFS really up (or no export line yet: said, rc 0)
+#                                 off = NFS stopped, saves nfs '0'; rc 0 = nothing listens on 2049 / 111 / 32780
+#                                 status = one line: setting, up/down, threads, export count
+#                                 This file never calls `ex4-apply service` (ex4-apply calls `ex4-svc nfs`: no loop) and never
+#                                 enables the stock /etc/init.d/nfsd (OpenWrt's own start fails on this image: rpc.nfsd errno 111).
+# Settings: /etc/config/ex4svc (persisted). enabled=0 = nothing is assembled at boot. nfs=0 = no NFS at boot (the switch).
 #
 # THE RECOVERY WALL = ex4-md-ro's check() (build/v9/files/usr/sbin/ex4-md-ro, c2da39e0), read by mdadm --examine only,
 # with THREE named differences and nothing else:
@@ -113,9 +122,10 @@ start_nfs() {
 	grep -q " $NFSD nfsd " $PROC/mounts || mount -t nfsd nfsd $NFSD || { say "nfs: cannot mount $NFSD"; return 1; }
 	mkdir -p $VLN/sm; touch $VLN/rmtab $VLN/etab $VLN/xtab
 	[ -d $VLN/v4recovery ] || { mkdir -p $VLN/v4recovery && chmod 700 $VLN/v4recovery; }
-	rpcbind || { say "nfs: rpcbind did not start"; return 1; }
-	rpc.statd -p 32778 -o 32779 || { say "nfs: rpc.statd did not start"; return 1; }
-	rpc.mountd -p 32780 || { say "nfs: rpc.mountd did not start"; return 1; }
+	# 9>&-: the daemons never inherit the lock fd (else rpcbind would hold $LOCK and block the next stop / nfs on|off)
+	rpcbind 9>&- || { say "nfs: rpcbind did not start"; return 1; }
+	rpc.statd -p 32778 -o 32779 9>&- || { say "nfs: rpc.statd did not start"; return 1; }
+	rpc.mountd -p 32780 9>&- || { say "nfs: rpc.mountd did not start"; return 1; }
 	exportfs -ra >> $LOG 2>&1 || { say "nfs: exportfs -ra failed"; return 1; }
 	for try in 1 2; do
 		nfsd_prep
@@ -129,6 +139,47 @@ stop_nfs() {
 	if grep -q " $NFSD nfsd " $PROC/mounts; then rpc.nfsd 0 2>/dev/null; exportfs -au 2>/dev/null; fi
 	killall rpc.mountd rpc.statd rpcbind 2>/dev/null
 	i=0; while [ $i -lt 10 ] && pidof rpc.mountd rpc.statd rpcbind >/dev/null 2>&1; do sleep 1; i=$((i + 1)); done
+}
+
+# ------------------------------------------------------------------ THE NFS SWITCH (ex4-svc nfs on|off|status)
+nfs_isup() { [ "$(nfs_threads)" -gt 0 ] 2>/dev/null && listening 2049; }
+nfs_exports() { n=$(grep -cE '^[[:space:]]*/' $ETC/exports 2>/dev/null); echo "${n:-0}"; }
+nfs_line() { s=on; [ "$(uget nfs 1)" = 0 ] && s=off; u=down; nfs_isup && u=up; echo "nfs: setting $s, $u, $(nfs_threads) threads, $(nfs_exports) export(s)"; }
+in_service() { [ -e $ACTIVE ] && awk -v m="$MNT" '$2 == m { split($4, o, ","); if (o[1] == "rw") f = 1 } END { exit f ? 0 : 1 }' $PROC/mounts; }
+nfs_save() { uci -q set ex4svc.main.nfs="$1" && uci -q commit ex4svc || say "nfs: WARNING: could not save ex4svc.main.nfs=$1"; }
+stock_rc() { ls $ETC/rc.d/S[0-9][0-9]nfsd >/dev/null 2>&1; }
+stock_off() {     # the old switch's leftover: OpenWrt's stock /etc/init.d/nfsd ENABLED (an rc.d link) -> disabled, said
+	stock_rc || return 0
+	[ -x $ETC/init.d/nfsd ] && $ETC/init.d/nfsd disable >/dev/null 2>&1
+	stock_rc && { say "nfs: WARNING: the stock /etc/init.d/nfsd is still enabled (disable failed): at the next boot it starts beside ex4-svc"; return 1; }
+	say "nfs: the stock /etc/init.d/nfsd was enabled (the old web switch): disabled; ex4-svc starts NFS on this image"
+}
+cmd_nfs() {
+	case "${1:-}" in
+	on)
+		in_service || die "nfs on: service mode is not up ($MNT is not mounted read-write, or no $ACTIVE): NFS not started, setting unchanged"
+		nfs_save 1; stock_off
+		if nfs_isup; then
+			[ -x /usr/libexec/ex4/ex4-apply ] && /usr/libexec/ex4/ex4-apply sync >> $LOG 2>&1
+			exportfs -ra >> $LOG 2>&1 || { say "nfs: on (saved); NFS is up but exportfs -ra failed (see $LOG)"; return 1; }
+			say "nfs: on (saved); NFS was already up ($(nfs_threads) threads, 2049 listening): re-exported, $(nfs_exports) export(s)"; return 0
+		fi
+		[ -x $ETC/init.d/nfsd ] && $ETC/init.d/nfsd stop >/dev/null 2>&1     # a half-start of the stock script (its procd rpc.mountd)
+		stop_nfs                                                             # and any stray (Nov 29: a left-over rpc.mountd) first
+		start_nfs || { say "nfs: on (saved) but NFS did NOT come up (see $LOG)"; return 1; }
+		nfs_isup && { say "nfs: on, NFSv3 up ($(nfs_threads) threads, 2049 listening, $(nfs_exports) export(s))"; return 0; }
+		say "nfs: on (saved); /etc/exports has no export line yet: NFS starts at boot, or with the next 'ex4-svc nfs on' (the switch off and on), once an export is set"
+		return 0;;
+	off)
+		stop_nfs
+		[ -x $ETC/init.d/nfsd ] && $ETC/init.d/nfsd stop >/dev/null 2>&1
+		nfs_save 0; stock_off
+		L=; for p in 2049 111 32780; do listening $p && L="$L $p"; done
+		[ -z "$L" ] && { say "nfs: off (saved), NFS down (0 listeners on 2049/111/32780)"; return 0; }
+		say "nfs: off (saved) but still listening on:$L"; return 1;;
+	status) nfs_line;;
+	*) echo "usage: ex4-svc nfs on | off | status" >&2; return 64;;
+	esac
 }
 
 cmd_start() {
@@ -158,7 +209,7 @@ cmd_start() {
 		|| { mdadm --stop "$MD"; rm -f $ACTIVE; die "ext4 rw mount failed: md1 stopped (dmesg: $(dmesg | grep -i ext4 | tail -n 1))"; }
 	awk -v m="$MNT" '$2 == m { split($4, o, ","); if (o[1] != "rw") exit 1; f = 1 } END { exit f ? 0 : 1 }' $PROC/mounts || { umount $MNT; mdadm --stop "$MD"; rm -f $ACTIVE; die "$MNT is not rw after the mount: stopped"; }
 	say "md1 read-write ($(sed -n "s/^$MDN : //p" $PROC/mdstat)), ext4 rw at $MNT; stripe_cache $(cat $SYS/block/$MDN/md/stripe_cache_size) skip_copy $(cat $SYS/block/$MDN/md/skip_copy) read_ahead_kb $(cat $SYS/block/$MDN/queue/read_ahead_kb); sync_action $(cat $SYS/block/$MDN/md/sync_action)"
-	[ "$(uget nfs 1)" = 1 ] && start_nfs
+	if [ "$(uget nfs 1)" != 0 ]; then start_nfs; else say "nfs: ex4svc.main.nfs is 0 (switched off: ex4-svc nfs off / the web interface): NFS not started"; fi
 	[ -x $ETC/init.d/smartd ] && { $ETC/init.d/smartd start >> $LOG 2>&1 && say "smartd started (/etc/smartd.conf: alerts -> /usr/libexec/ex4/smart-alert)"; }
 	return 0
 }
@@ -182,10 +233,16 @@ cmd_stop() {
 	return 0
 }
 
+# lock_wait N: take the lock on fd 9, waiting up to N seconds. BusyBox flock (the image's, v1.37) has NO -w: `flock -w N 9`
+# fails at once there (found on the EX4 Nov 29 2026: every `nfs on` refused as "busy", and `stop` ran without the lock).
+# So: retry the non-blocking form once a second. rc 0 = held, 1 = still busy after N s.
+lock_wait() { _i=0; while ! flock -n 9 2>/dev/null; do [ $_i -ge "$1" ] && return 1; sleep 1; _i=$((_i + 1)); done; return 0; }
+
 case "${1:-}" in
 start) exec 9> $LOCK; flock 9; cmd_start;;
-stop) exec 9> $LOCK; flock -w 600 9; cmd_stop;;
+stop) exec 9> $LOCK; lock_wait 600 || say "stop: the lock is still held after 600 s: stopping anyway"; cmd_stop;;
 check) wall;;
-status) cat $PROC/mdstat 2>/dev/null; grep " $MNT " $PROC/mounts; echo "nfsd threads $(nfs_threads)"; tail -n 15 $LOG 2>/dev/null;;
-*) echo "usage: ex4-svc start | stop [--for-reboot] | check | status" >&2; exit 64;;
+status) cat $PROC/mdstat 2>/dev/null; grep " $MNT " $PROC/mounts; echo "nfsd threads $(nfs_threads)"; nfs_line; tail -n 15 $LOG 2>/dev/null;;
+nfs) case "${2:-}" in on|off) exec 9> $LOCK; lock_wait 120 || die "nfs $2: ex4-svc is busy (a start or stop holds $LOCK)";; esac; cmd_nfs "${2:-}";;
+*) echo "usage: ex4-svc start | stop [--for-reboot] | check | status | nfs on|off|status" >&2; exit 64;;
 esac
