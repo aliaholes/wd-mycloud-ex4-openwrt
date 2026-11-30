@@ -34,6 +34,9 @@ Both are first seen at D2.
   `md1` **read-write**, sets the measured knobs, mounts ext4 rw at `/mnt/md1` and serves NFSv3 (exports only from
   `/etc/config/ex4`). SMB stays off. **On first boot your existing WD array is mounted read-write.** If that is not what you
   want, set `enabled '0'` in `files/etc/config/ex4svc` before you build.
+  **KNOWN ISSUE (Nov 29 2026):** start NFS only through ex4-svc (at boot, or its `start_nfs` steps by hand). The web
+  interface's NFS on/off switch runs OpenWrt's stock `/etc/init.d/nfsd`, which failed on our unit (rpc.nfsd errno 111);
+  see the top README, "What does not work".
 - The **install DTB** (`install.dtsi`): every flash partition read-only except `image` (mtd3). `mkpersist.py` proves the
   compiled DTB differs from the trial DTB by exactly that one line.
 - The UPS watcher is in the image and off (`files/etc/ups-watch/ups-watch.conf.example`); smartd only logs.
