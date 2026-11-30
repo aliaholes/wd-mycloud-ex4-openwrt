@@ -8,7 +8,10 @@
 //                         /etc/config/ksmbd); NFS exports -> /etc/exports; alerts -> /etc/msmtprc; reload what changed
 //   user-pass NAME        sync, then set NAME's SMB password (read from the job's 0600 spool file, never from argv)
 //   user-del NAME         forget NAME's SMB password, then sync
-//   service ID on|off     enable+start or stop+disable the init scripts behind one id of the plugin's allow-list
+//   service ID on|off     enable+start or stop+disable the init scripts behind one id of the plugin's allow-list.
+//                         nfs on the PERSIST image (/usr/sbin/ex4-svc present): sync, then `ex4-svc nfs on|off` (its rc and
+//                         last line are the job's; OpenWrt's stock /etc/init.d/nfsd is never enabled or started there: it
+//                         fails on that image, rpc.nfsd errno 111. Nov 29 2026)
 //   system                apply a changed name / time zone
 //   net-apply | net-wait  apply /tmp/ex4/net.want; take it back after 90 s unless /tmp/ex4/net.confirmed appears
 //   cert [restart]        a new self-signed certificate with the box's names in it (px5g); `restart` = uhttpd too
@@ -70,6 +73,9 @@ function enabled(name) {
 	for (let l in lsdir(P('/etc/rc.d')) ?? []) if (match(l, /^S[0-9]+/) && substr(l, 3) == name) return true;
 	return false;
 }
+const SVC = '/usr/sbin/ex4-svc';                             // the persist image's service mode (absent on the trial images)
+function has_svc() { return !!access(P(SVC), 'x'); }
+function nfsd_running() { return +(rdt('/proc/fs/nfsd/threads') || '0') > 0; }
 function volume(c) {
 	const path = c.get('ex4', 'main', 'volume') ?? '/mnt/md1';
 	for (let l in split(rd('/proc/mounts') ?? '', '\n')) {
@@ -157,7 +163,8 @@ function sync_nfs(c) {
 		t += `${replace(path, / /g, '\\040')} ${e.clients}(${acc},sync,no_subtree_check,${sq[e.squash ?? 'root'] ?? 'root_squash'})\n`;
 	}
 	if (!put_if_changed('/etc/exports', t, 420)) return false;
-	if (enabled('nfsd')) run([ 'exportfs', '-r' ]);
+	// live re-export when nfsd RUNS (the persist image starts it through ex4-svc, no rc.d link) or is enabled (older images)
+	if (nfsd_running() || enabled('nfsd')) run([ 'exportfs', '-r' ]);
 	return true;
 }
 
@@ -228,9 +235,20 @@ function user_del(name) {
 	return 0;
 }
 
+function service_svc_nfs(c, onoff) {                        // the persist image: ex4-svc owns NFS (onoff is 'on' or 'off')
+	if (onoff == 'on') { sync_users(c); sync_smb(c); sync_nfs(c); }
+	// a fixed command line; output to a file in RAM, not a pipe (a daemon it starts may keep its stdout open)
+	const out = `${RUN}/nfs-switch.out`;
+	const rc = system(`'${P(SVC)}' nfs ${onoff} > '${P(out)}' 2>&1 < /dev/null`);
+	const lines = filter(split(trim(rd(out) ?? ''), '\n'), length);
+	const last = length(lines) ? replace(lines[length(lines) - 1], /^ex4-svc: /, '') : '(no output)';
+	say('nfs ' + onoff + ': ' + last + (rc == 0 ? '' : sprintf(' (ex4-svc rc %d)', rc)));
+	return rc == 0 ? 0 : 1;
+}
 function service(id, onoff) {
 	const c = conf();
 	if (!exists(SERVICES, id) || !has([ 'on', 'off' ], onoff)) { say('no such service'); return 1; }
+	if (id == 'nfs' && has_svc()) return service_svc_nfs(c, onoff);
 	let names = filter(SERVICES[id], (n) => !!access(init(n)));
 	if (id == 'smb') { const e = engine(c); names = e ? [ e ] : []; }
 	if (!length(names)) { say('that service is not installed in this image'); return 1; }
