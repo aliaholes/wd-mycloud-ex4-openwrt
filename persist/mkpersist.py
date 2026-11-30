@@ -8,7 +8,11 @@ built OFF the box from what RUN 20 already booted. NO kernel rebuild, NO image r
   overlay.cpio = the bwud bundle's PROVEN overlay (pinned md5), entry by entry, with the trial's self-return taken out
                 (S99 auto-return, S03 deadman-to-stock, the rw bench + K01, /etc/ex4/trial), its 99 uci-default rewritten
                 without the late hostname (the cert CN fix), and the persistent system's files added (files/ + the UPS
-                watcher from tools/ups-watch, pinned). Every kept entry is byte-identical to the base (checked).
+                watcher from tools/ups-watch, pinned). Every kept entry is byte-identical to the base (checked), except
+                the web interface's two backend files (REPLACE below, Nov 29 2026: the NFS switch fix), which are taken
+                from THIS tree's webui/backend/ so a persist image carries the page's helper + plugin as the repo has
+                them; each one must sit in the base exactly once, keeps its base mode, and is listed REPLACED (old md5 ->
+                new md5) in OVERLAY-DIFF.txt.
 
   python3 -I mkpersist.py build --bundle B --zimage Z --linux L --dts D --ups DIR --out OUT
   python3 -I mkpersist.py list CPIO [NAME]
@@ -56,6 +60,8 @@ STAMP = b'mkpersist v1 persist=1 secfix=1 keyonly=1 webui=1 rwbench=0 autoreturn
 SECURITY_LINES = ["grep -q '^root::' /etc/shadow && sed -i 's/^root::/root:*:/' /etc/shadow",
                   "uci -q set dropbear.@dropbear[0].PasswordAuth='off'",
                   "uci -q set dropbear.@dropbear[0].RootPasswordAuth='off'"]
+REPLACE = [('usr/libexec/ex4/ex4-apply', 'webui/backend/libexec/ex4-apply'),   # (overlay entry, its source in this repo)
+           ('usr/share/rpcd/ucode/ex4.uc', 'webui/backend/ex4.uc')]             # = webui/FILES' destinations for them
 BANNED = [b'ex4-stay', b'rebooting to stock', b'auto-return', b'ex4_rw_wait']   # in any NEW or kept script: refused
 PART_RE = re.compile(r'^\s*partition@([0-9a-f]+) \{')
 
@@ -110,6 +116,36 @@ def run(log, argv, out=None):
     if p.returncode:
         die(f"{os.path.basename(argv[0])} failed (rc {p.returncode}); see build.log")
     return p.stdout
+
+
+def replace_from_tree(keep, top):
+    """THE NFS SWITCH FIX (Nov 29 2026): the base overlay's web backend (ex4-apply + ex4.uc, the bwud bundle's Nov 18 copies)
+    swapped for this tree's webui/backend/ files. Returns (entries, replaced): entries = keep with those two entries' bytes
+    replaced (name, position and mode kept), replaced = [(name, old md5, new md5)]. REFUSED unless each name is in keep
+    exactly once as a regular file, each source is a regular file (no link), and webui/FILES names the same pairs."""
+    files = {}
+    if not os.path.isfile(os.path.join(top, 'webui', 'FILES')): die(f"no webui/FILES under {top} (run mkpersist.py from the repository tree)")
+    for ln in open(os.path.join(top, 'webui', 'FILES')):
+        p = ln.rstrip('\n').split('\t')
+        if len(p) == 3 and not ln.startswith('#'):
+            files['webui/' + p[0]] = p[1].lstrip('/')
+    src = {}
+    for name, rel in REPLACE:
+        if files.get(rel) != name: die(f"webui/FILES does not install {rel} as /{name} (REPLACE has drifted from FILES)")
+        path = os.path.join(top, rel)
+        if not os.path.lexists(path) or not stat.S_ISREG(os.lstat(path).st_mode): die(f"{rel} is not a regular file")
+        src[name] = rd(path)
+    names = [n for n, _, _ in keep]
+    for name in src:
+        if names.count(name) != 1: die(f"the base overlay has {names.count(name)} entries named {name} (want exactly 1 to replace)")
+    out, replaced = [], []
+    for n, dd, m in keep:
+        if n in src:
+            if not stat.S_ISREG(m): die(f"base entry {n} is not a regular file")
+            out.append((n, src[n], m)); replaced.append((n, md5b(dd), md5b(src[n])))
+        else:
+            out.append((n, dd, m))
+    return out, replaced
 
 
 def dts_parts(text):
@@ -212,6 +248,8 @@ def c_build(a):
     for s in SECURITY_LINES:
         if s not in p99: die(f"99-ex4-persist lost a security line: {s}")
     keep = [(n, dd, m) for n, dd, m in base if n not in DROP]
+    keep, replaced = replace_from_tree(keep, os.path.dirname(HERE))     # the web backend from this tree (REPLACE)
+    rnames = {n for n, _, _ in replaced}
     have = {n for n, _, _ in keep}
     add = [('etc/uci-defaults/99-ex4-persist', p99.encode(), 0o100755), ('etc/ex4/overlay-stamp', STAMP, 0o100644)]
     fdir = os.path.join(HERE, 'files')
@@ -247,25 +285,28 @@ def c_build(a):
             for b in BANNED:
                 if b in dd and n not in ('usr/sbin/ex4-selftest',) and not (n == 'usr/share/rpcd/ucode/ex4.uc'):
                     die(f"{n} still carries '{b.decode()}' (the trial's self-return)")
-    # kept entries byte-identical
+    # kept entries byte-identical (the REPLACE entries: same name and mode, bytes from this tree)
     for n, dd, m in keep:
-        if by[n] != (dd, m): die(f"kept entry {n} changed")
+        if n in rnames:
+            if by[n][1] != m: die(f"replaced entry {n} changed mode")
+        elif by[n] != (dd, m): die(f"kept entry {n} changed")
     cp = b''.join(newc(n, dd, m, 1000 + i) for i, (n, dd, m) in enumerate(entries)) + newc('TRAILER!!!', b'', 0, 0)
     cp += b'\0' * (-len(cp) % 512)
     with open(os.path.join(out, 'overlay.cpio'), 'xb') as f:
         f.write(cp)
     with open(os.path.join(out, 'OVERLAY-DIFF.txt'), 'x') as f:
         f.write(f"base overlay {PIN['overlay.cpio']} ({len(base)} entries) -> persist overlay {md5b(cp)} ({len(entries)} entries)\n")
-        f.write(f"kept byte-identical: {len(keep)}\n")
+        f.write(f"kept byte-identical: {len(keep) - len(replaced)}\n")
+        for n, o, w in replaced: f.write(f"REPLACED {n}  md5 {o} -> {w}  (this tree's webui/backend)\n")
         for d in DROP: f.write(f"DROPPED  {d}  md5 {md5b(by[d][0])}\n")
         for n, dd, m in add: f.write(f"ADDED    {n}  mode {m:o}  {len(dd)} B  md5 {md5b(dd)}\n")
-    log.write(f"overlay.cpio {len(cp)} B md5 {md5b(cp)}: kept {len(keep)}, dropped {len(DROP)}, added {len(add)}\n")
+    log.write(f"overlay.cpio {len(cp)} B md5 {md5b(cp)}: kept {len(keep) - len(replaced)}, replaced {len(replaced)}, dropped {len(DROP)}, added {len(add)}\n")
     log.close()
     with open(os.path.join(out, 'MD5SUMS'), 'x') as f:
         for n in ('kernel.bin', 'overlay.cpio', 'work/install.dtb', 'work/install.decompiled.dts', 'OVERLAY-DIFF.txt'):
             f.write(f"{md5b(rd(os.path.join(out, n)))}  {n}\n")
     print(f"built {out}: kernel.bin {len(kbin)} B md5 {md5b(kbin)} (install DTB {md5b(dtb)}, writable: image only); "
-          f"overlay.cpio {len(cp)} B md5 {md5b(cp)} (kept {len(keep)}, dropped {len(DROP)}, added {len(add)}); {gate}")
+          f"overlay.cpio {len(cp)} B md5 {md5b(cp)} (kept {len(keep) - len(replaced)}, replaced {len(replaced)}, dropped {len(DROP)}, added {len(add)}); {gate}")
 
 
 def c_list(a):
@@ -282,4 +323,5 @@ for k in ('--bundle', '--zimage', '--linux', '--dts', '--ups', '--out'):
     s.add_argument(k, required=True)
 s.set_defaults(f=c_build)
 s = sp.add_parser('list'); s.add_argument('cpio'); s.add_argument('name', nargs='?'); s.set_defaults(f=c_list)
-a = ap.parse_args(); a.f(a)
+if __name__ == '__main__':          # importable by persist/tests/mkpersist-replace.py
+    a = ap.parse_args(); a.f(a)
