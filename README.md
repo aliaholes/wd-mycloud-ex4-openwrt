@@ -143,15 +143,20 @@ the services themselves come to about 18 MiB (an estimate from qemu; details in 
   see "v7 and v8" above (off by default).
 - **Both LAN ports are bridged without spanning tree.** Use ONE cable. The script refuses two live cables.
 - The kernel still prints `rtc-mv: internal RTC not ticking`; the SATA-board thermistor read 0 on our unit.
-- **The web interface's NFS on/off switch, on the persist image.** On our unit (Nov 29 2026, one run) `ex4-apply service nfs
-  on` enabled and started OpenWrt's stock `/etc/init.d/nfsd`, which failed: `rpc.nfsd: writing fd to kernel failed: errno 111
-  (Connection refused)` and `unable to set any sockets for nfsd`, and it left an `rpc.mountd` running. We have not found the root
-  cause yet. NFS DOES come up through `ex4-svc`'s own start (`persist/files/usr/sbin/ex4-svc`, `start_nfs`: rpcbind, statd on
-  32778/32779, mountd on 32780, `exportfs -ra`, drop caches, `rpc.nfsd -N 4 -U`), and it is fast: 41.6 MB/s writing a 2 GiB file
-  from a Linux client over NFSv3/TCP, against 10.2 MB/s for rsync over ssh on the same box (its one ARM core does the ssh crypto).
-  Until this is fixed: add the export in the web interface but do NOT use the NFS switch; reboot (ex4-svc starts NFS at boot when
-  `/etc/exports` has a line) or run ex4-svc's `start_nfs` steps by hand. If you already flipped the switch, first run
-  `/etc/init.d/nfsd stop; /etc/init.d/nfsd disable; killall rpc.mountd rpc.statd rpcbind`.
+- **The web interface's NFS on/off switch, on the persist image: FIXED IN THE TREE Nov 29 2026, NOT YET in a flashed
+  image.** The bug (our unit, Nov 29 2026, one run): `ex4-apply service nfs on` enabled and started OpenWrt's stock
+  `/etc/init.d/nfsd`, which failed (`rpc.nfsd: writing fd to kernel failed: errno 111 (Connection refused)`, `unable to set any
+  sockets for nfsd`) and left an `rpc.mountd` running; the page also showed NFS as off while ex4-svc served it, and an export
+  changed in the page was not applied live. NFS itself was fine through `ex4-svc`'s own start (41.6 MB/s writing a 2 GiB file over
+  NFSv3/TCP, against 10.2 MB/s for rsync over ssh on the same box). The fix: on the persist image the switch delegates to
+  `ex4-svc nfs on|off` (persisted setting `nfs` in `/etc/config/ex4svc`; the stock `/etc/init.d/nfsd` is never enabled), the
+  page reads that setting and the kernel's nfsd threads, and an export change re-exports whenever nfsd runs. A persist image
+  built before this date still has the bug, and the fix needs BOTH halves in the image: `persist/files/usr/sbin/ex4-svc` and
+  `webui/backend`'s `ex4-apply` + `ex4.uc` (`persist/mkpersist.py` now puts both of the tree's backend files into the overlay
+  in place of the bundle's, Nov 29 2026). Proven off the box: ex4-svc's verbs (persist/tests/sim-nfs-switch.sh) and the build
+  step (persist/tests/mkpersist-replace.py). **Run on the real EX4 Nov 29 2026** (the three files hot-copied into the box's RAM root, the real array, a real Linux client; then put back byte for byte): `tests/webui/nfs-switch-ucode.sh` under the box's own ucode 14/14 (the pre-fix backend fails 8); the switch on gave `nfs: on, NFSv3 up (8 threads, 2049 listening, 1 export(s))` with the stock nfsd left disabled; the page's `services` read enabled/running true; a 50 MB file written over the mount matched md5 on both ends; an export flipped to read-only in the settings applied live (the client's next write was refused); the switch off left 0 listeners and the page read off. That run also found that BusyBox's `flock` has no `-w`: `ex4-svc` now waits with a `flock -n` retry loop (`lock_wait`), which also fixes `ex4-svc stop`, whose `flock -w 600` had always run without the lock on this BusyBox. Still not done: a build + flash of an image carrying the fix. Workaround on an older image: don't use the switch; reboot (ex4-svc starts NFS at boot when
+  `/etc/exports` has a line). If you already flipped it: `/etc/init.d/nfsd stop; /etc/init.d/nfsd disable; killall rpc.mountd
+  rpc.statd rpcbind`.
 
 ## Run it
 
