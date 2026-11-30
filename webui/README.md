@@ -76,7 +76,7 @@ sha256 of the one `<style>` and the one `<script>` into the page's Content-Secur
 - **NFS.** An export that is writable, open to every host (`*`) and does not squash root is refused (v8).
 - **The NFS on/off switch on the persist image: FIXED IN THE TREE Nov 29 2026** (the switch delegates to `ex4-svc nfs on|off`
   when `/usr/sbin/ex4-svc` is there; persisted `nfs` setting in `/etc/config/ex4svc`; `services` reports that setting and the
-  kernel's nfsd threads; an export change re-exports whenever nfsd runs). **NOT YET in a flashed image:** a persist image built
+  kernel's nfsd threads; an export change re-exports whenever nfsd runs). **In the persist r5 image, flashed on our unit Nov 29 2026.** A persist image built
   before this date still runs the stock `/etc/init.d/nfsd` (rpc.nfsd errno 111 on our unit); workaround: don't use the
   switch, reboot. The trial images (no ex4-svc) keep the init-script path unchanged. `persist/mkpersist.py` puts these two
   backend files into the persist overlay. Run on the real EX4 Nov 29 2026 (RAM hot-copy, real array + client): `tests/webui/nfs-switch-ucode.sh` 14/14 under the box's
