@@ -365,6 +365,68 @@ def t_services(b):
         ok('init.d/samba4 [enable]\ninit.d/samba4 [start]' in c and 'init.d/nfsd [enable]\ninit.d/nfsd [start]' in c and 'init.d/nfsd [stop]\ninit.d/nfsd [disable]' in c, 'the helper asked the init scripts, in order')
 
 
+def t_nfs_persist(b):
+    """Nov 29 2026, THE NFS SWITCH: on the persist image (/usr/sbin/ex4-svc present) the switch is ex4-svc's, never the stock
+    /etc/init.d/nfsd. The real helper + rpcd only (--emu): a stub ex4-svc records its argv and plays NFS up / down through the
+    fixture's /proc/fs/nfsd/threads and /etc/config/ex4svc. Taken away again at the end (the trial image has no ex4-svc)."""
+    print('-- 6b. NFS on the persist image (ex4-svc present)')
+    if not b.emu:
+        print('  (skipped: fakebox.py models the API, not the helper; this block needs --emu)')
+        return
+    R, C = b.root, b.calls
+    svc, thr, cfg, pid = R + '/usr/sbin/ex4-svc', R + '/proc/fs/nfsd/threads', R + '/etc/config/ex4svc', R + '/proc/4242'
+    for d in (R + '/usr/sbin', R + '/proc/fs/nfsd', pid):
+        os.makedirs(d, exist_ok=True)
+    def setting(v, threads):
+        open(cfg, 'w').write("config svc 'main'\n\toption enabled '1'\n\toption nfs '%s'\n" % v)
+        open(thr, 'w').write('%d\n' % threads)
+    open(svc, 'w').write(
+        '#!/bin/sh\n'
+        "{ printf 'ex4-svc'; for a; do printf ' [%%s]' \"$a\"; done; echo; } >> '%s'\n"
+        'case "$1 $2" in\n'
+        "'nfs on') echo 8 > '%s'; printf \"config svc 'main'\\n\\toption enabled '1'\\n\\toption nfs '1'\\n\" > '%s'; echo 'ex4-svc: nfs: on, NFSv3 up (8 threads, 2049 listening, 1 export(s))';;\n"
+        "'nfs off') echo 0 > '%s'; printf \"config svc 'main'\\n\\toption enabled '1'\\n\\toption nfs '0'\\n\" > '%s'; echo 'ex4-svc: nfs: off (saved), NFS down (0 listeners on 2049/111/32780)';;\n"
+        'esac\nexit 0\n' % (C, thr, cfg, thr, cfg))
+    os.chmod(svc, 0o755)
+    open(pid + '/comm', 'w').write('rpc.mountd\n')
+    open(pid + '/status', 'w').write('Name:\trpc.mountd\nVmRSS:\t    1180 kB\n')
+    links = [l for l in os.listdir(R + '/etc/rc.d') if l.endswith('nfsd')]
+    ok(not links, 'persist: no rc.d link for the stock nfsd before the switch (block 6 switched it off)', links)
+    nfs = lambda: {x['id']: x for x in b.ex4('services').get('list', [])}.get('nfs', {})
+    setting('0', 0)
+    n = nfs()
+    ok(n.get('present') is True and n.get('enabled') is False and n.get('running') is False, 'persist: services nfs = the saved setting 0 + nfsd threads 0 -> off, not running', n)
+    mark = len(b.calls_text())
+    r = b.ex4('service_set', {'id': 'nfs', 'enabled': True})
+    j = b.wait_job(r.get('job')) if r.get('ok') else {}
+    c = b.calls_text()[mark:]
+    ok(j.get('state') == 'ok', 'persist: NFS on -> the job is ok', j)
+    ok('ex4-svc [nfs] [on]' in c, 'persist: NFS on = the helper ran ex4-svc nfs on', c[-400:])
+    ok('init.d/nfsd' not in c, 'persist: NFS on never touched /etc/init.d/nfsd (no enable, no start)', c[-400:])
+    ok((j.get('msg') or '').startswith('nfs on: nfs: on, NFSv3 up'), "persist: the job's line is ex4-svc's last line", j)
+    n = nfs()
+    ok(n.get('enabled') is True and n.get('running') is True and n.get('rss_kb') == 1180, 'persist: services nfs = setting 1 + threads 8 -> on, running, rss of the NFS daemons (no rc.d link, no procd instance)', n)
+    ex = b.ex4('shares').get('exports', [])
+    if ok(len(ex) > 0, 'persist: an export from block 5 to change', ex):
+        e = ex[0]; old = e.get('squash', 'root'); new = 'all' if old != 'all' else 'root'
+        mark = len(b.calls_text())
+        ok(b.done(b.ex4('export_set', {'id': e['id'], 'squash': new})) == 'ok', 'persist: export_set while nfsd runs')
+        c = b.calls_text()[mark:]
+        ok('exportfs [-r]' in c, 'persist: the changed /etc/exports was re-exported live (nfsd threads > 0, no rc.d link)', c[-400:])
+        b.done(b.ex4('export_set', {'id': e['id'], 'squash': old}))
+    mark = len(b.calls_text())
+    r = b.ex4('service_set', {'id': 'nfs', 'enabled': False})
+    j = b.wait_job(r.get('job')) if r.get('ok') else {}
+    c = b.calls_text()[mark:]
+    ok(j.get('state') == 'ok' and 'ex4-svc [nfs] [off]' in c and 'init.d/nfsd' not in c, 'persist: NFS off = ex4-svc nfs off, never the stock init script', (j, c[-400:]))
+    n = nfs()
+    ok(n.get('enabled') is False and n.get('running') is False and n.get('rss_kb') is None, 'persist: services nfs after off -> setting 0, not running', n)
+    os.rename(svc, svc + '.test-off')        # the trial image again (no ex4-svc): the later blocks expect its init-script path
+    setting('1', 0)
+    n = nfs()
+    ok(n.get('enabled') is False, 'trial image again: services nfs reads the rc.d link again (none), not ex4svc', n)
+
+
 def t_alerts(b):
     print('-- 7. e-mail alerts')
     ok(b.ex4('alerts_set', {'enabled': True}).get('err') == 'incomplete', 'alerts cannot be switched on without a server and addresses')
@@ -640,7 +702,7 @@ def main():
     else:
         ap.error('--url or --emu')
     print('backend: %s (%s)' % (b.url, 'the real rpcd + ex4.uc under qemu-arm' if b.emu else 'fakebox.py'))
-    for t in (t_doors, lambda x: t_claim(x, a.slow), t_signin, t_read, t_shares, t_services, t_alerts, t_system, t_health, t_watch, t_account):
+    for t in (t_doors, lambda x: t_claim(x, a.slow), t_signin, t_read, t_shares, t_services, t_nfs_persist, t_alerts, t_system, t_health, t_watch, t_account):
         try:
             t(b)
         except Exception as e:           # a crash in one block is a failure of that block, the rest still runs
