@@ -1,0 +1,42 @@
+#!/bin/sh
+# ex4-memlog (EX4 persistent system, r5, Nov 29 2026): ONE memory line every 10 minutes (busybox crond; the line is added to
+# /etc/crontabs/root by /etc/uci-defaults/97_ex4_memlog, the way 96_ex4_persist_boot adds its own). Born from the Nov 29
+# finding (MEMLEAK): after the 31 h raid5 resync ~375 MB of 508 MB sat in no /proc/meminfo counter; a reboot restored it.
+# The line lets a timed re-measure name the leaker:
+#   <date> up=<s> MemFree= MemAvailable= Cached= Shmem= Slab= SUnreclaim= AnonPages= VmallocUsed= (kB)
+#   md1=<sync_action> sync=<sync_completed> frames_in=<ex4fan's MCU frames received, from /tmp/ex4fan.status>
+# WHERE (each only if its place is really there; nothing else is ever written, no other place is ever created):
+#   /ex4data/var/memlog     only while ubi3:ex4data is mounted rw at /ex4data AND the boot is NOT in safe mode
+#                           (ex4-persist's /tmp/ex4-safe-config: safe mode writes nothing to the store); cap 128 KiB,
+#                           then the file moves to memlog.1 (one generation) and a new one starts
+#   /mnt/md1/alia/sys/memlog only while md1 is mounted rw at /mnt/md1; cap 4 MiB, one generation (memlog.1)
+# Never part of the boot or of mark-good (cron only); never waits: one run at a time (flock -n, else it exits at once).
+# A missing value is written as '?', never left out (the line keeps its shape).
+PROC=/proc; SYS=/sys; TMPD=/tmp; DATA=/ex4data; MNT=/mnt/md1
+DCAP=131072; MCAP=4194304
+
+if command -v flock >/dev/null 2>&1; then
+	exec 9>>$TMPD/ex4-memlog.lock || exit 0
+	flock -n 9 || exit 0
+fi
+mi() { v=$(sed -n "s/^$1: *\([0-9][0-9]*\) kB\$/\1/p" $PROC/meminfo 2>/dev/null); echo "${v:-?}"; }
+rd() { v=$(tr -d ' \n' 2>/dev/null < "$1"); echo "${v:-?}"; }
+rwmnt() { grep -q "^[^ ]* $1 [^ ]* rw[, ]" $PROC/mounts 2>/dev/null || grep -q "^[^ ]* $1 [^ ]* rw\$" $PROC/mounts 2>/dev/null; }
+up=$(cut -d' ' -f1 $PROC/uptime 2>/dev/null); fr=$(sed -n 's/.* frames_in=\([0-9][0-9]*\).*/\1/p' $TMPD/ex4fan.status 2>/dev/null)
+L="$(date '+%F %T') up=${up:-?} MemFree=$(mi MemFree) MemAvailable=$(mi MemAvailable) Cached=$(mi Cached) Shmem=$(mi Shmem)"
+L="$L Slab=$(mi Slab) SUnreclaim=$(mi SUnreclaim) AnonPages=$(mi AnonPages) VmallocUsed=$(mi VmallocUsed)"
+L="$L md1=$(rd $SYS/block/md1/md/sync_action) sync=$(rd $SYS/block/md1/md/sync_completed) frames_in=${fr:-?}"
+
+app() {         # $1 = dir (must already be under a checked mount), $2 = cap in bytes
+	mkdir -p "$1" 2>/dev/null || return 0
+	f=$1/memlog
+	if [ -f "$f" ]; then
+		set -- $(wc -c < "$f") "$2"
+		[ "$1" -ge "$2" ] && mv -f "$f" "$f.1"
+	fi
+	echo "$L" >> "$f"
+	return 0
+}
+if rwmnt $DATA && [ ! -e $TMPD/ex4-safe-config ]; then app $DATA/var $DCAP; fi
+if rwmnt $MNT; then app $MNT/alia/sys $MCAP; fi
+exit 0
