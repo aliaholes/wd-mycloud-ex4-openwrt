@@ -47,10 +47,12 @@ attach() {      # ubi3 on mtd3 "image", VID header at 2048 (the image's own geom
 }
 
 read_tries() {  # the attempt number stage2 recorded for THIS boot (1, 2, 3); a read failure counts as 0
+	# STDOUT IS THE NUMBER ONLY (it is captured by T=$(read_tries)): every say here goes to stderr (F5, fixed r5 Nov 29 2026:
+	# the RO-mount failure's say line used to land in T, so T was not a number and the boot skipped the safe-mode test)
 	mkdir -p $RO
 	if mount -t ubifs -o ro ubi$UBI:ex4boot $RO >> $LOG 2>&1; then
 		t=$(cat $RO/tries 2>/dev/null); umount $RO 2>/dev/null
-	else t=; say "ex4boot did not mount read-only (tries unknown, taken as 0)"; fi
+	else t=; say "ex4boot did not mount read-only (tries unknown, taken as 0)" >&2; fi
 	case "$t" in ''|*[!0-9]*) t=0;; ????*) t=999;; esac
 	echo "$t"
 }
@@ -103,7 +105,7 @@ cmd_boot() {
 	: > $ST; st_set mode ram
 	attach || { say "MODE ram: image defaults, nothing persists this boot"; return 0; }
 	st_set ubi yes
-	T=$(read_tries); st_set tries "$T"
+	T=$(read_tries); case "$T" in ''|*[!0-9]*) T=0;; esac; st_set tries "$T"     # always a number (F5)
 	mkdir -p $DATA
 	mount -t ubifs ubi$UBI:ex4data $DATA >> $LOG 2>&1 || { say "ex4data did not mount: MODE ram (image defaults)"; return 0; }
 	st_set data yes
