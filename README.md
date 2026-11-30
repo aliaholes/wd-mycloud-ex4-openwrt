@@ -143,8 +143,8 @@ the services themselves come to about 18 MiB (an estimate from qemu; details in 
   see "v7 and v8" above (off by default).
 - **Both LAN ports are bridged without spanning tree.** Use ONE cable. The script refuses two live cables.
 - The kernel still prints `rtc-mv: internal RTC not ticking`; the SATA-board thermistor read 0 on our unit.
-- **The web interface's NFS on/off switch, on the persist image: FIXED IN THE TREE Nov 29 2026, NOT YET in a flashed
-  image.** The bug (our unit, Nov 29 2026, one run): `ex4-apply service nfs on` enabled and started OpenWrt's stock
+- **The web interface's NFS on/off switch, on the persist image: FIXED Nov 29 2026, and in the persist r5
+  image flashed on our unit the same evening** (an in-place update of the `ex4boot` files; booted, marked good, `ex4-svc nfs status` honest). A persist image built before Nov 29 2026 still has the bug. The bug (our unit, Nov 29 2026, one run): `ex4-apply service nfs on` enabled and started OpenWrt's stock
   `/etc/init.d/nfsd`, which failed (`rpc.nfsd: writing fd to kernel failed: errno 111 (Connection refused)`, `unable to set any
   sockets for nfsd`) and left an `rpc.mountd` running; the page also showed NFS as off while ex4-svc served it, and an export
   changed in the page was not applied live. NFS itself was fine through `ex4-svc`'s own start (41.6 MB/s writing a 2 GiB file over
@@ -310,7 +310,7 @@ The full table, the frames we captured but never send, the event codes, and how 
 | `userland/` | `ex4fan` (fan, clock, panel), `ex4log` (the black-box disk log), `ex4peek` (read-only: finds the trial kernel's log and our RAM markers in memory), `ex4phy` (read-only: asks the Ethernet PHYs for their id and register page) |
 | `box/` | `ex4-trial.sh`, the one script the trial runs on the NAS; `ex4-install.sh`, the `mtd2` writer, and `ex4-mtd3.sh`, the `mtd3` writer (both ship `ARMED=0`: [INSTALL.md](INSTALL.md)) |
 | `stage2/` | builds the stage-2 ramdisk from your own stock ramdisk: v1 ([stage2/README.md](stage2/README.md)) and v2 with the belt, the restore tool and the rescue shell ([stage2/v2/README.md](stage2/v2/README.md)) |
-| `persist/` | the installed system for `mtd3` (persist-v1): tries counter, mark-good, not-good deadman, safe mode, the settings store, service mode ([persist/README.md](persist/README.md)) |
+| `persist/` | the installed system for `mtd3` (persist-v1, on our unit since Nov 27 2026; **r5** built and flashed on our unit Nov 29 2026: the NFS switch fix, the smartd alert chain (`/etc/smartd_warning.sh`), F5, a memory logger, no backup copies in the image): tries counter, mark-good, not-good deadman, safe mode, the settings store, service mode ([persist/README.md](persist/README.md)) |
 | `c4/` | the C4 trial kit: the installed system booted from RAM under 6.12 against a simulated `mtd3`; `ubifs-read.py` reads a used UBI image ([c4/README.md](c4/README.md)) |
 | `build/` | `fetch.sh`, `build.sh`, the Python tools they use, and `build-mtd3.py` (the `mtd3` UBI image + its offline checker) |
 | `host/` | `ex4-watch.sh`, an optional LAN-side witness |
